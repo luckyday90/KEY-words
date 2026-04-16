@@ -1,0 +1,6 @@
+{
+  "name": "StockMeta: Title & Keywords",
+  "description": "Batch process photos to generate AI-powered titles and keywords for contributor sites like Adobe Stock, Shutterstock, and Getty Images.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
