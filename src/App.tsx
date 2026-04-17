@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Upload, Image as ImageIcon, Copy, Check, AlertCircle, Loader2, X, Play, Tag, Type, Download } from 'lucide-react';
+import { Upload, Image as ImageIcon, Copy, Check, AlertCircle, Loader2, X, Play, Tag, Type, Download, ListTodo, Clock, RotateCw, Trash2 } from 'lucide-react';
 import { generateStockMetadata } from './lib/gemini';
+import { saveHistoryItem, getAllHistory, deleteHistoryItem, clearAllHistory } from './lib/db';
 
 const PLATFORMS = ['Adobe Stock', 'Shutterstock', 'Getty Images', 'Pond5', '123RF'];
 
@@ -29,9 +30,30 @@ export default function App() {
   const [images, setImages] = useState<StockImage[]>([]);
   const [isProcessingAll, setIsProcessingAll] = useState(false);
   const [selectedPlatform, setSelectedPlatform] = useState(PLATFORMS[0]);
+  const [activeTab, setActiveTab] = useState<'queue' | 'history'>('queue');
+  const [confirmClear, setConfirmClear] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    getAllHistory().then(items => {
+      if (items.length > 0) {
+        const historyImages: StockImage[] = items.map(item => ({
+          id: item.id,
+          file: item.file,
+          previewUrl: URL.createObjectURL(item.file),
+          status: 'success',
+          title: item.title,
+          keywords: item.keywords,
+          platform: item.platform,
+        }));
+        setImages(prev => [...prev, ...historyImages]);
+        setActiveTab('history');
+      }
+    }).catch(err => console.error('Failed to load history', err));
+  }, []);
+
   const handleFiles = (files: FileList | File[]) => {
+    setActiveTab('queue');
     const newImages: StockImage[] = Array.from(files)
       .filter(f => f.type.startsWith('image/'))
       .map(file => ({
@@ -62,8 +84,30 @@ export default function App() {
     try {
       const data = await generateStockMetadata(file, platform);
       setImages(prev => prev.map(img => img.id === id ? { ...img, status: 'success', title: data.title, keywords: data.keywords } : img));
+      
+      saveHistoryItem({
+        id,
+        file,
+        title: data.title,
+        keywords: data.keywords,
+        platform,
+        timestamp: Date.now()
+      }).catch(console.error);
     } catch (err) {
       setImages(prev => prev.map(img => img.id === id ? { ...img, status: 'error', error: err instanceof Error ? err.message : String(err) } : img));
+    }
+  };
+
+  const handleBlur = (img: StockImage) => {
+    if (img.status === 'success') {
+      saveHistoryItem({
+        id: img.id,
+        file: img.file,
+        title: img.title,
+        keywords: img.keywords,
+        platform: img.platform || 'Adobe Stock',
+        timestamp: Date.now()
+      }).catch(console.error);
     }
   };
 
@@ -110,7 +154,13 @@ export default function App() {
   };
 
   const removeImage = (id: string) => {
-    setImages(prev => prev.filter(img => img.id !== id));
+    setImages(prev => {
+      const img = prev.find(i => i.id === id);
+      if (img && img.status === 'success') {
+        deleteHistoryItem(id).catch(console.error);
+      }
+      return prev.filter(i => i.id !== id);
+    });
   };
 
   const copyText = (text: string, id: string, field: 'title' | 'keywords') => {
@@ -121,8 +171,12 @@ export default function App() {
     }, 2000);
   };
 
-  const hasSuccessfulImages = images.some(img => img.status === 'success');
-  const hasPendingImages = images.some(img => img.status === 'idle' || img.status === 'error');
+  const queueImages = images.filter(img => img.status !== 'success');
+  const historyImages = images.filter(img => img.status === 'success');
+  const displayedImages = activeTab === 'queue' ? queueImages : historyImages;
+
+  const hasSuccessfulImages = historyImages.length > 0;
+  const hasPendingImages = queueImages.length > 0;
 
   return (
     <div className="min-h-screen bg-bg-dark text-text-primary font-sans pb-24">
@@ -181,41 +235,89 @@ export default function App() {
             ))}
           </div>
         </div>
-        
-        <div 
-          onDragOver={onDragOver}
-          onDrop={onDrop}
-          onClick={() => fileInputRef.current?.click()}
-          className="border border-dashed border-border-dark rounded-xl bg-surface-dark p-12 text-center cursor-pointer hover:bg-surface-accent hover:border-brand/50 transition-colors group"
-        >
-          <input 
-            type="file" 
-            multiple 
-            accept="image/*" 
-            ref={fileInputRef} 
-            onChange={(e) => {
-              if (e.target.files) handleFiles(e.target.files);
-              e.target.value = '';
-            }}
-            className="hidden" 
-          />
-          <div className="flex flex-col items-center gap-4">
-            <div className="w-16 h-16 rounded-lg bg-surface-accent border border-border-dark flex items-center justify-center group-hover:border-brand/50 transition-colors">
-              <Upload className="w-8 h-8 text-text-secondary group-hover:text-brand" />
+
+        <div className="flex border-b border-border-dark pt-2">
+          <button
+            onClick={() => setActiveTab('queue')}
+            className={`flex items-center gap-2 px-6 py-3 text-sm font-semibold border-b-2 transition-colors ${activeTab === 'queue' ? 'border-brand text-brand' : 'border-transparent text-text-secondary hover:text-text-primary'}`}
+          >
+            <ListTodo className="w-4 h-4" />
+            Processing Queue
+            {queueImages.length > 0 && <span className="bg-surface-accent text-text-primary px-2 py-0.5 rounded-full text-xs">{queueImages.length}</span>}
+          </button>
+          <button
+            onClick={() => setActiveTab('history')}
+            className={`flex items-center gap-2 px-6 py-3 text-sm font-semibold border-b-2 transition-colors ${activeTab === 'history' ? 'border-brand text-brand' : 'border-transparent text-text-secondary hover:text-text-primary'}`}
+          >
+            <Clock className="w-4 h-4" />
+            History Log
+            {historyImages.length > 0 && <span className="bg-surface-accent text-text-primary px-2 py-0.5 rounded-full text-xs">{historyImages.length}</span>}
+          </button>
+          
+          {activeTab === 'history' && historyImages.length > 0 && (
+            <div className="ml-auto flex items-center mb-2">
+               <button 
+                  onClick={() => {
+                    if (confirmClear) {
+                       clearAllHistory().then(() => setImages(prev => prev.filter(img => img.status !== 'success')));
+                       setConfirmClear(false);
+                    } else {
+                       setConfirmClear(true);
+                       setTimeout(() => setConfirmClear(false), 3000);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 text-xs text-red-500/70 hover:text-red-500 transition-colors bg-red-500/10 hover:bg-red-500/20 px-3 py-1.5 rounded-lg font-medium"
+               >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {confirmClear ? "Click to confirm" : "Clear History"}
+               </button>
             </div>
-            <div>
-              <p className="text-lg font-medium text-text-primary">Drop your photos here</p>
-              <p className="text-sm text-text-secondary mt-1">or click to browse from your device</p>
-            </div>
-            <p className="text-xs text-text-secondary max-w-xs mx-auto">
-              Optimized for Adobe Stock, Shutterstock, and Getty Images. Outputs are generated in English.
-            </p>
-          </div>
+          )}
         </div>
+
+        {activeTab === 'queue' && (
+          <div 
+            onDragOver={onDragOver}
+            onDrop={onDrop}
+            onClick={() => fileInputRef.current?.click()}
+            className="border border-dashed border-border-dark rounded-xl bg-surface-dark p-12 text-center cursor-pointer hover:bg-surface-accent hover:border-brand/50 transition-colors group"
+          >
+            <input 
+              type="file" 
+              multiple 
+              accept="image/*" 
+              ref={fileInputRef} 
+              onChange={(e) => {
+                if (e.target.files) handleFiles(e.target.files);
+                e.target.value = '';
+              }}
+              className="hidden" 
+            />
+            <div className="flex flex-col items-center gap-4">
+              <div className="w-16 h-16 rounded-lg bg-surface-accent border border-border-dark flex items-center justify-center group-hover:border-brand/50 transition-colors">
+                <Upload className="w-8 h-8 text-text-secondary group-hover:text-brand" />
+              </div>
+              <div>
+                <p className="text-lg font-medium text-text-primary">Drop your photos here</p>
+                <p className="text-sm text-text-secondary mt-1">or click to browse from your device</p>
+              </div>
+              <p className="text-xs text-text-secondary max-w-xs mx-auto">
+                Optimized for Adobe Stock, Shutterstock, and Getty Images. Outputs are generated in English.
+              </p>
+            </div>
+          </div>
+        )}
 
         <div className="space-y-4">
           <AnimatePresence>
-            {images.map((img) => (
+            {displayedImages.length === 0 && (
+              <div className="text-center py-12 bg-surface-dark border border-dashed border-border-dark rounded-xl">
+                <p className="text-text-secondary">
+                  {activeTab === 'queue' ? "Your queue is empty. Upload some photos to begin." : "No history found. Processed images will appear here."}
+                </p>
+              </div>
+            )}
+            {displayedImages.map((img) => (
               <motion.div
                 key={img.id}
                 initial={{ opacity: 0, y: 10 }}
@@ -302,6 +404,7 @@ export default function App() {
                         <textarea 
                           value={img.title}
                           onChange={(e) => setImages(prev => prev.map(i => i.id === img.id ? { ...i, title: e.target.value } : i))}
+                          onBlur={() => handleBlur(img)}
                           rows={2}
                           className="w-full text-sm bg-bg-dark border border-border-dark rounded-lg px-3 py-2 text-text-primary focus:outline-none focus:ring-1 focus:ring-brand focus:border-brand resize-none transition-shadow"
                         />
@@ -327,6 +430,7 @@ export default function App() {
                         <textarea 
                           value={img.keywords}
                           onChange={(e) => setImages(prev => prev.map(i => i.id === img.id ? { ...i, keywords: e.target.value } : i))}
+                          onBlur={() => handleBlur(img)}
                           rows={4}
                           className="w-full text-sm bg-bg-dark border border-border-dark rounded-lg px-3 py-2 text-text-primary focus:outline-none focus:ring-1 focus:ring-brand focus:border-brand resize-none leading-relaxed transition-shadow"
                         />
@@ -336,6 +440,18 @@ export default function App() {
                             {img.keywords.split(',').filter(k => k.trim().length > 0).length} keywords
                           </span>
                         </div>
+                      </div>
+                      
+                      <div className="flex justify-end pt-2 border-t border-border-dark mt-4">
+                        <button 
+                          onClick={() => {
+                            setActiveTab('queue');
+                            processImage(img.id, img.file, selectedPlatform);
+                          }}
+                          className="text-xs flex items-center gap-1.5 bg-surface-dark hover:bg-surface-accent border border-border-dark text-text-secondary hover:text-text-primary transition-colors px-3 py-1.5 rounded-lg shadow-sm"
+                        >
+                          <RotateCw className="w-3.5 h-3.5" /> Re-process this image
+                        </button>
                       </div>
                     </div>
                   )}
